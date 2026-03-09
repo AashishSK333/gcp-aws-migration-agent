@@ -1,0 +1,643 @@
+{
+  "_meta": {
+    "version": "1.0",
+    "description": "GCP Terraform resource → AWS Terraform resource mapping table",
+    "complexity_guide": {
+      "low": "Direct 1-to-1 equivalent with straightforward config translation",
+      "medium": "Equivalent exists but requires config restructuring or semantic gaps",
+      "high": "No direct equivalent; architectural decision or manual review required"
+    }
+  },
+
+  "google_compute_instance": {
+    "aws_resource_type": "aws_instance",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "machine_type": "instance_type",
+      "boot_disk.initialize_params.image": "ami",
+      "network_interface.0.subnetwork": "subnet_id",
+      "network_interface.0.access_config": "associate_public_ip_address",
+      "service_account.0.email": "iam_instance_profile",
+      "tags": "tags",
+      "metadata": "user_data",
+      "can_ip_forward": "source_dest_check"
+    },
+    "notes": [
+      "GCP machine_type (n1-standard-4) → AWS instance_type (m5.xlarge). Consult sizing guide.",
+      "GCP AMI is referenced by image name; AWS uses AMI IDs per region.",
+      "Service account → IAM instance profile (create aws_iam_instance_profile separately).",
+      "GCP metadata startup-script → AWS user_data"
+    ]
+  },
+
+  "google_compute_network": {
+    "aws_resource_type": "aws_vpc",
+    "complexity": "medium",
+    "requires_manual_review": true,
+    "config_mapping": {
+      "name": "tags.Name",
+      "auto_create_subnetworks": null
+    },
+    "notes": [
+      "GCP VPC is GLOBAL; AWS VPC is REGIONAL. If GCP VPC spans regions, you need one AWS VPC per region.",
+      "auto_create_subnetworks has no AWS equivalent; define subnets explicitly.",
+      "CIDR block must be explicitly defined in AWS (no equivalent of GCP auto-mode)"
+    ]
+  },
+
+  "google_compute_subnetwork": {
+    "aws_resource_type": "aws_subnet",
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "ip_cidr_range": "cidr_block",
+      "region": "availability_zone",
+      "network": "vpc_id",
+      "private_ip_google_access": null
+    },
+    "notes": [
+      "GCP subnet is regional; AWS subnet is per-AZ. Split one GCP subnet into multiple AZ subnets.",
+      "private_ip_google_access has no direct AWS equivalent (use VPC endpoints instead)."
+    ]
+  },
+
+  "google_compute_firewall": {
+    "aws_resource_type": "aws_security_group",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "name",
+      "network": "vpc_id",
+      "allow.0.protocol": "ingress.protocol",
+      "allow.0.ports": "ingress.from_port / to_port",
+      "source_ranges": "ingress.cidr_blocks",
+      "direction": "ingress / egress block"
+    },
+    "notes": [
+      "GCP firewall is network-wide; AWS security groups are attached to resources.",
+      "GCP target_tags → AWS security group assigned to specific instances.",
+      "GCP allow/deny rules → AWS separate ingress/egress blocks.",
+      "Create aws_security_group_rule resources for complex rule sets."
+    ]
+  },
+
+  "google_compute_router": {
+    "aws_resource_type": "aws_route_table",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "network": "vpc_id",
+      "region": "tags.Region"
+    },
+    "notes": [
+      "Also create aws_route_table_association for each subnet.",
+      "Cloud NAT on the router → aws_nat_gateway (separate resource)."
+    ]
+  },
+
+  "google_compute_router_nat": {
+    "aws_resource_type": "aws_nat_gateway",
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "router": null,
+      "nat_ip_allocate_option": "allocation_id"
+    },
+    "notes": [
+      "Create aws_eip first, then reference its id in allocation_id.",
+      "Place NAT gateway in a public subnet."
+    ]
+  },
+
+  "google_compute_global_address": {
+    "aws_resource_type": "aws_eip",
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "tags.Name",
+      "address_type": null
+    },
+    "notes": ["EXTERNAL → vpc = true; INTERNAL → private address, use aws_network_interface instead."]
+  },
+
+  "google_compute_backend_service": {
+    "aws_resource_type": "aws_lb_target_group",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "protocol": "protocol",
+      "port_name": "port",
+      "health_checks": "health_check block",
+      "timeout_sec": "deregistration_delay"
+    },
+    "notes": [
+      "Also create aws_lb (Application Load Balancer) and aws_lb_listener.",
+      "GCP backend service supports multi-region; AWS ALB is regional."
+    ]
+  },
+
+  "google_compute_url_map": {
+    "aws_resource_type": "aws_lb_listener_rule",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "host_rule.0.hosts": "conditions.host_header",
+      "path_matcher.0.path_rule.0.paths": "conditions.path_pattern"
+    },
+    "notes": [
+      "URL maps translate to ALB listener rules.",
+      "Default service → default_action on aws_lb_listener."
+    ]
+  },
+
+  "google_compute_target_https_proxy": {
+    "aws_resource_type": "aws_lb_listener",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "ssl_certificates": "certificate_arn",
+      "url_map": "default_action.forward"
+    },
+    "notes": ["SSL certs → ACM certificates (aws_acm_certificate)."]
+  },
+
+  "google_compute_ssl_certificate": {
+    "aws_resource_type": "aws_acm_certificate",
+    "complexity": "medium",
+    "requires_manual_review": true,
+    "config_mapping": {
+      "certificate": "certificate_body",
+      "private_key": "private_key"
+    },
+    "notes": [
+      "If using managed certs (google_compute_managed_ssl_certificate), use ACM DNS validation instead.",
+      "Private key cannot be retrieved from GCP after upload; coordinate with certificate owner."
+    ]
+  },
+
+  "google_container_cluster": {
+    "aws_resource_type": "aws_eks_cluster",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "name",
+      "location": "tags.Region",
+      "min_master_version": "version",
+      "network": "vpc_config.vpc_id",
+      "subnetwork": "vpc_config.subnet_ids",
+      "private_cluster_config.enable_private_endpoint": "endpoint_private_access",
+      "master_authorized_networks_config.cidr_blocks": "endpoint_public_access_cidrs"
+    },
+    "notes": [
+      "Create aws_iam_role for EKS cluster service role.",
+      "GCP Workload Identity → AWS IAM Roles for Service Accounts (IRSA).",
+      "Node pools → aws_eks_node_group (separate resources)."
+    ]
+  },
+
+  "google_container_node_pool": {
+    "aws_resource_type": "aws_eks_node_group",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "node_group_name",
+      "cluster": "cluster_name",
+      "node_config.0.machine_type": "instance_types",
+      "node_config.0.disk_size_gb": "disk_size",
+      "autoscaling.0.min_node_count": "scaling_config.min_size",
+      "autoscaling.0.max_node_count": "scaling_config.max_size",
+      "node_config.0.service_account": "node_role_arn"
+    },
+    "notes": [
+      "Create aws_iam_role for node group first.",
+      "GCP node_config.preemptible → AWS Spot instances (capacity_type = SPOT)."
+    ]
+  },
+
+  "google_sql_database_instance": {
+    "aws_resource_type": "aws_db_instance",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "database_version": "engine + engine_version",
+      "settings.0.tier": "instance_class",
+      "settings.0.backup_configuration.enabled": "backup_retention_period",
+      "settings.0.backup_configuration.start_time": "preferred_backup_window",
+      "settings.0.ip_configuration.ipv4_enabled": "publicly_accessible",
+      "settings.0.availability_type": "multi_az",
+      "settings.0.disk_size": "allocated_storage",
+      "settings.0.disk_type": "storage_type"
+    },
+    "notes": [
+      "POSTGRES_14 → engine=postgres engine_version=14.",
+      "MYSQL_8_0 → engine=mysql engine_version=8.0.",
+      "db-n1-standard-4 → db.m5.xlarge (check sizing equivalents).",
+      "REGIONAL availability_type → multi_az = true.",
+      "PD_SSD → gp3 storage_type."
+    ]
+  },
+
+  "google_sql_database": {
+    "aws_resource_type": "aws_db_instance",
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "db_name",
+      "instance": "identifier"
+    },
+    "notes": ["Database name set on the parent aws_db_instance. No separate resource needed."]
+  },
+
+  "google_sql_user": {
+    "aws_resource_type": null,
+    "complexity": "high",
+    "requires_manual_review": true,
+    "config_mapping": {},
+    "notes": [
+      "No direct Terraform equivalent for RDS users.",
+      "Use aws_db_instance username/password for master user.",
+      "Additional users must be created via aws_db_instance provisioner or Secrets Manager rotation lambda."
+    ]
+  },
+
+  "google_storage_bucket": {
+    "aws_resource_type": "aws_s3_bucket",
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "bucket",
+      "location": "region (via provider)",
+      "storage_class": "storage_class (via lifecycle rule)",
+      "versioning.0.enabled": "versioning.enabled",
+      "lifecycle_rule": "lifecycle_rule",
+      "cors_rule": "cors_rule",
+      "logging.0.log_bucket": "logging.target_bucket"
+    },
+    "notes": [
+      "GCP bucket names are globally unique; same constraint applies to S3.",
+      "Create aws_s3_bucket_versioning, aws_s3_bucket_lifecycle_configuration as separate resources (AWS provider v4+).",
+      "Uniform bucket-level access → aws_s3_bucket_public_access_block + aws_s3_bucket_policy."
+    ]
+  },
+
+  "google_storage_bucket_iam_binding": {
+    "aws_resource_type": "aws_s3_bucket_policy",
+    "complexity": "medium",
+    "requires_manual_review": true,
+    "config_mapping": {
+      "bucket": "bucket",
+      "role": "policy (IAM action)",
+      "members": "policy (Principal)"
+    },
+    "notes": [
+      "GCP IAM roles map loosely to S3 actions. roles/storage.objectViewer → s3:GetObject.",
+      "Translate GCP member identifiers to AWS Principal ARNs."
+    ]
+  },
+
+  "google_pubsub_topic": {
+    "aws_resource_type": "aws_sns_topic",
+    "complexity": "medium",
+    "requires_manual_review": true,
+    "config_mapping": {
+      "name": "name",
+      "kms_key_name": "kms_master_key_id",
+      "message_retention_duration": null
+    },
+    "notes": [
+      "Pub/Sub supports message retention (up to 31 days); SNS does not — use SQS for retention.",
+      "For fan-out patterns: SNS topic + SQS queue + aws_sns_topic_subscription.",
+      "For streaming patterns: consider aws_kinesis_stream instead."
+    ]
+  },
+
+  "google_pubsub_subscription": {
+    "aws_resource_type": "aws_sqs_queue",
+    "complexity": "medium",
+    "requires_manual_review": true,
+    "config_mapping": {
+      "name": "name",
+      "ack_deadline_seconds": "visibility_timeout_seconds",
+      "message_retention_duration": "message_retention_seconds",
+      "expiration_policy.ttl": null,
+      "retry_policy.minimum_backoff": "redrive_policy.maxReceiveCount"
+    },
+    "notes": [
+      "Also create aws_sns_topic_subscription to wire SNS → SQS.",
+      "Push subscriptions → Lambda trigger (aws_lambda_event_source_mapping).",
+      "Dead-letter topics → aws_sqs_queue (DLQ) + redrive_policy."
+    ]
+  },
+
+  "google_cloudfunctions_function": {
+    "aws_resource_type": "aws_lambda_function",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "function_name",
+      "runtime": "runtime",
+      "entry_point": "handler",
+      "available_memory_mb": "memory_size",
+      "timeout": "timeout",
+      "environment_variables": "environment.variables",
+      "service_account_email": "role"
+    },
+    "notes": [
+      "Runtime mapping: nodejs18 → nodejs18.x, python311 → python3.11, go121 → provided.al2.",
+      "GCP auto-deploys from GCS source → use aws_s3_object + S3 bucket reference.",
+      "Service account → IAM execution role (aws_iam_role)."
+    ]
+  },
+
+  "google_cloudfunctions2_function": {
+    "aws_resource_type": "aws_lambda_function",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "function_name",
+      "build_config.0.runtime": "runtime",
+      "build_config.0.entry_point": "handler",
+      "service_config.0.max_instance_count": "reserved_concurrent_executions",
+      "service_config.0.available_memory": "memory_size",
+      "service_config.0.timeout_seconds": "timeout"
+    },
+    "notes": [
+      "Cloud Functions Gen2 runs on Cloud Run — if it needs HTTP concurrency, consider aws_lambda_function_url or ECS Fargate."
+    ]
+  },
+
+  "google_cloud_run_service": {
+    "aws_resource_type": "aws_ecs_service",
+    "complexity": "high",
+    "requires_manual_review": true,
+    "config_mapping": {
+      "name": "name",
+      "template.0.spec.0.containers.0.image": "task_definition (container image)",
+      "template.0.spec.0.containers.0.resources.0.limits.cpu": "task_definition cpu",
+      "template.0.spec.0.containers.0.resources.0.limits.memory": "task_definition memory",
+      "template.0.metadata.0.annotations.autoscaling.knative.dev/minScale": "desired_count"
+    },
+    "notes": [
+      "Cloud Run is serverless containers; AWS equivalent is ECS Fargate or Lambda container images.",
+      "If concurrency per instance is critical, use ECS Fargate (aws_ecs_cluster + aws_ecs_service + aws_ecs_task_definition).",
+      "For simple request/response with cold-start tolerance, aws_lambda_function with container image.",
+      "Cloud Run traffic splitting → ALB weighted target groups."
+    ]
+  },
+
+  "google_redis_instance": {
+    "aws_resource_type": "aws_elasticache_replication_group",
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "replication_group_id",
+      "redis_version": "engine_version",
+      "tier": "node_type",
+      "memory_size_gb": "node_type",
+      "replica_count": "num_cache_clusters",
+      "auth_enabled": "auth_token"
+    },
+    "notes": [
+      "BASIC tier → single-node (num_cache_clusters=1).",
+      "STANDARD_HA tier → multi-AZ replication group.",
+      "Also create aws_elasticache_subnet_group."
+    ]
+  },
+
+  "google_bigtable_instance": {
+    "aws_resource_type": "aws_dynamodb_table",
+    "complexity": "high",
+    "requires_manual_review": true,
+    "config_mapping": {},
+    "notes": [
+      "Bigtable is wide-column; DynamoDB is key-value. Data model must be redesigned.",
+      "Row key → composite partition + sort key in DynamoDB.",
+      "Column families have no equivalent — flatten into DynamoDB attributes.",
+      "Time-series Bigtable patterns may be better served by Amazon Timestream."
+    ]
+  },
+
+  "google_spanner_instance": {
+    "aws_resource_type": "aws_rds_cluster",
+    "complexity": "high",
+    "requires_manual_review": true,
+    "config_mapping": {
+      "num_nodes": "serverlessv2_scaling_configuration / db_instance_class"
+    },
+    "notes": [
+      "No true Spanner equivalent on AWS. Choices: Aurora (ACID, SQL), DynamoDB Global Tables (NoSQL, global scale).",
+      "Spanner interleaved tables → denormalize in Aurora or model as DynamoDB sort keys.",
+      "External consistency across regions requires Aurora Global Database.",
+      "This is the highest-risk migration item — needs architect review."
+    ]
+  },
+
+  "google_service_account": {
+    "aws_resource_type": "aws_iam_role",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "account_id": "name",
+      "display_name": "description"
+    },
+    "notes": [
+      "GCP service accounts are principals; AWS IAM roles are assumed by services.",
+      "Each GCP service account → one aws_iam_role with appropriate trust policy.",
+      "Workload Identity bindings → IRSA annotations on Kubernetes service accounts."
+    ]
+  },
+
+  "google_project_iam_binding": {
+    "aws_resource_type": "aws_iam_role_policy_attachment",
+    "complexity": "medium",
+    "requires_manual_review": true,
+    "config_mapping": {
+      "role": "policy_arn",
+      "members": "role (ARN)"
+    },
+    "notes": [
+      "GCP predefined roles → map to AWS managed policies (e.g. roles/storage.admin → AmazonS3FullAccess).",
+      "Custom roles → aws_iam_policy with custom JSON.",
+      "Project-level bindings → resource-level policies in AWS (no project abstraction)."
+    ]
+  },
+
+  "google_kms_key_ring": {
+    "aws_resource_type": null,
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {},
+    "notes": [
+      "KMS key rings are GCP organisational containers with no AWS equivalent.",
+      "AWS KMS keys are standalone — no ring grouping needed.",
+      "Map each google_kms_crypto_key directly to aws_kms_key."
+    ]
+  },
+
+  "google_kms_crypto_key": {
+    "aws_resource_type": "aws_kms_key",
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "description",
+      "rotation_period": "enable_key_rotation (bool)",
+      "purpose": "key_usage",
+      "version_template.0.algorithm": "customer_master_key_spec"
+    },
+    "notes": [
+      "ENCRYPT_DECRYPT purpose → ENCRYPT_DECRYPT key_usage.",
+      "ASYMMETRIC_SIGN → SIGN_VERIFY.",
+      "GCP rotation_period (e.g. 7776000s = 90 days) → enable_key_rotation=true (AWS rotates annually by default)."
+    ]
+  },
+
+  "google_secret_manager_secret": {
+    "aws_resource_type": "aws_secretsmanager_secret",
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "secret_id": "name",
+      "replication.0.automatic": "force_overwrite_replica_secret",
+      "labels": "tags"
+    },
+    "notes": ["Secret values (google_secret_manager_secret_version) must be migrated separately."]
+  },
+
+  "google_secret_manager_secret_version": {
+    "aws_resource_type": "aws_secretsmanager_secret_version",
+    "complexity": "low",
+    "requires_manual_review": true,
+    "config_mapping": {
+      "secret": "secret_id",
+      "secret_data": "secret_string"
+    },
+    "notes": [
+      "Secret values are sensitive — do not store in Terraform state.",
+      "Use aws_secretsmanager_secret_version with secret_string from a data source or CI/CD vault."
+    ]
+  },
+
+  "google_dns_managed_zone": {
+    "aws_resource_type": "aws_route53_zone",
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "name",
+      "dns_name": "name",
+      "visibility": "private_zone (bool)"
+    },
+    "notes": [
+      "PUBLIC visibility → public hosted zone.",
+      "PRIVATE visibility → private zone with vpc association."
+    ]
+  },
+
+  "google_dns_record_set": {
+    "aws_resource_type": "aws_route53_record",
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "name",
+      "type": "type",
+      "ttl": "ttl",
+      "rrdatas": "records",
+      "managed_zone": "zone_id"
+    },
+    "notes": []
+  },
+
+  "google_monitoring_alert_policy": {
+    "aws_resource_type": "aws_cloudwatch_metric_alarm",
+    "complexity": "medium",
+    "requires_manual_review": true,
+    "config_mapping": {
+      "display_name": "alarm_name",
+      "conditions.0.display_name": "alarm_description",
+      "conditions.0.condition_threshold.0.threshold_value": "threshold"
+    },
+    "notes": [
+      "GCP monitoring metrics differ from CloudWatch metrics — remap metric names.",
+      "Notification channels → SNS topics (aws_sns_topic) + alarm_actions."
+    ]
+  },
+
+  "google_cloud_scheduler_job": {
+    "aws_resource_type": "aws_cloudwatch_event_rule",
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "name",
+      "schedule": "schedule_expression",
+      "description": "description",
+      "time_zone": null
+    },
+    "notes": [
+      "GCP cron syntax is standard; EventBridge uses rate() or cron() expressions (slightly different).",
+      "Also create aws_cloudwatch_event_target to link rule to Lambda/ECS/SFN."
+    ]
+  },
+
+  "google_artifact_registry_repository": {
+    "aws_resource_type": "aws_ecr_repository",
+    "complexity": "low",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "repository_id": "name",
+      "format": null,
+      "location": "tags.Region"
+    },
+    "notes": [
+      "Only DOCKER format maps to ECR. Maven/npm repos → AWS CodeArtifact.",
+      "Images must be re-pushed after migration (different registry URLs)."
+    ]
+  },
+
+  "google_bigquery_dataset": {
+    "aws_resource_type": "aws_glue_catalog_database",
+    "complexity": "high",
+    "requires_manual_review": true,
+    "config_mapping": {
+      "dataset_id": "name",
+      "location": null
+    },
+    "notes": [
+      "BigQuery is serverless; AWS equivalent is Athena (query) + S3 (storage) + Glue (catalog).",
+      "For analytics warehouse workloads, consider Amazon Redshift instead.",
+      "Data must be exported from BigQuery (Avro/Parquet) and loaded into S3/Redshift."
+    ]
+  },
+
+  "google_workflows_workflow": {
+    "aws_resource_type": "aws_sfn_state_machine",
+    "complexity": "high",
+    "requires_manual_review": true,
+    "config_mapping": {
+      "name": "name",
+      "region": "tags.Region",
+      "service_account": "role_arn"
+    },
+    "notes": [
+      "GCP Workflows uses YAML syntax; AWS Step Functions uses Amazon States Language (JSON/YAML).",
+      "Workflow definitions must be manually rewritten.",
+      "HTTP steps → Lambda invoke or API Gateway integration."
+    ]
+  },
+
+  "google_compute_instance_group_manager": {
+    "aws_resource_type": "aws_autoscaling_group",
+    "complexity": "medium",
+    "requires_manual_review": false,
+    "config_mapping": {
+      "name": "name",
+      "base_instance_name": "launch_template",
+      "target_size": "desired_capacity",
+      "auto_healing_policies.0.initial_delay_sec": "health_check_grace_period"
+    },
+    "notes": [
+      "Instance template → aws_launch_template.",
+      "Health checks → ELB health checks or EC2 health checks.",
+      "Named ports → Target Group port configuration."
+    ]
+  }
+}
